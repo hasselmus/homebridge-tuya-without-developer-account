@@ -19,6 +19,7 @@ const SCHEMA_CODE = {
     SPEED_LEVEL: ['fan_speed_enum'],
     SWING: ['swing'],
     LOCK: ['child_lock'],
+    FAULT: ['fault'],
 };
 class DehumidifierAccessory extends BaseAccessory_1.default {
     requiredSchema() {
@@ -35,6 +36,7 @@ class DehumidifierAccessory extends BaseAccessory_1.default {
         (0, RelativeHumidityDehumidifierThreshold_1.configureRelativeHumidityDehumidifierThreshold)(this, this.mainService(), this.getSchema(...SCHEMA_CODE.TARGET_HUMIDITY));
         (0, RotationSpeed_1.configureRotationSpeedLevel)(this, this.mainService(), this.getSchema(...SCHEMA_CODE.SPEED_LEVEL));
         (0, SwingMode_1.configureSwingMode)(this, this.mainService(), this.getSchema(...SCHEMA_CODE.SWING));
+        this.configureFaultIndicator();
         // Other
         (0, CurrentTemperature_1.configureCurrentTemperature)(this, undefined, this.getSchema(...SCHEMA_CODE.CURRENT_TEMP));
     }
@@ -62,6 +64,23 @@ class DehumidifierAccessory extends BaseAccessory_1.default {
             .onGet(() => {
             return DEHUMIDIFIER;
         }).setProps({ validValues });
+    }
+    configureFaultIndicator() {
+        const schema = this.getSchema(...SCHEMA_CODE.FAULT);
+        if (!schema) {
+            return;
+        }
+        const serviceName = `${this.accessory.displayName} Attention`;
+        const serviceSubtype = 'fault_indicator';
+        const service = this.accessory.getServiceById(this.Service.ContactSensor, serviceSubtype)
+            || this.accessory.addService(this.Service.ContactSensor, serviceName, serviceSubtype);
+        const { CONTACT_DETECTED, CONTACT_NOT_DETECTED } = this.Characteristic.ContactSensorState;
+        service.getCharacteristic(this.Characteristic.ContactSensorState)
+            .onGet(() => {
+            const status = this.getStatus(schema.code);
+            const hasFault = Number(status?.value ?? 0) !== 0;
+            return hasFault ? CONTACT_NOT_DETECTED : CONTACT_DETECTED;
+        });
     }
 }
 exports.default = DehumidifierAccessory;
