@@ -1,3 +1,9 @@
+# Local fork — 2026-12-17
+
+- Fixed single-channel curtains whose ordinary Tuya status reports were processed a second time through generic fallback DPs, corrupting movement tracking and position values despite suppressing the duplicate HomeKit service.
+- Configure and process only actual channels; keep canonical service identities, reject unconfigured-channel service access, and cancel obsolete movement timers. A routine status notification cannot create a new HomeKit control.
+- Preserve the existing controls for genuine dual-channel devices, including an explicit `percent_control_2` channel. Added mocked regression tests for single/dual channels, per-channel inversion, HomeKit commands, and late schema changes.
+
 # 1.0.56
 
 - Fixed Apple Home showing impossible fan speeds such as ~285% after the v1.0.55 six-speed percentage migration.
