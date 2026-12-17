@@ -4,41 +4,23 @@
 // expected by current plugin versions and suppress a phantom second channel on
 // single-channel curtains.
 //
-// homebridge-tuya-without-developer-account 1.0.56 defines channel 2 using
-// fallbacks that include the generic `position` and `mach_operate` DPs. Its
-// onDeviceStatusUpdate() iterates both channel descriptors unconditionally, so a
-// one-channel curtain can later call getServiceForIndex(1) after a normal status
-// update and create subtype="control_2". Apple Home then exposes "Gardin 2".
-//
-// A real second channel is recognised only by a genuinely channel-specific DP:
-// `control_2` or `percent_control_2`. Without one of those, any accidental
-// index-1 service request is mapped back to the canonical index-0 service.
+// The accessory now configures and processes only actual channels. The
+// deduplication layer must never route an unconfigured channel's writes to
+// channel 0: doing so can corrupt position, movement and command state.
 
 const WindowCoveringAccessory = require("../shared/accessories/WindowCoveringAccessory").default;
 const { configureName } = require("../shared/accessories/characteristic/Name");
 
 const originalConfigureServices = WindowCoveringAccessory.prototype.configureServices;
 
-WindowCoveringAccessory.prototype.hasRealSecondWindowCoveringChannel = function hasRealSecondWindowCoveringChannel() {
-    return !!(this.getSchema('control_2') || this.getSchema('percent_control_2'));
-};
-
 WindowCoveringAccessory.prototype.getServiceForIndex = function getServiceForIndexPatched(i) {
     if (!this.__canonicalWindowCoveringServices) {
         this.__canonicalWindowCoveringServices = new Map();
     }
 
-    // 1.0.56 can reach index 1 on a one-channel curtain because the second
-    // schema descriptor falls back to the same generic `position` /
-    // `mach_operate` DPs as channel 1. Do not allow that to manufacture a
-    // second HomeKit WindowCovering service.
-    if (i > 0 && !this.hasRealSecondWindowCoveringChannel()) {
-        if (!this.__loggedPhantomSecondWindowCoveringChannel) {
-            this.__loggedPhantomSecondWindowCoveringChannel = true;
-            this.log.warn('Ignoring phantom second WindowCovering channel derived from generic Tuya DPs');
-        }
-        return this.getServiceForIndex(0);
-    }
+    // Never redirect a nonexistent channel to the real curtain. Unexpected
+    // calls fail before a HomeKit characteristic can be overwritten.
+    this.assertConfiguredWindowCoveringChannel(i);
 
     const cached = this.__canonicalWindowCoveringServices.get(i);
     if (cached) {
@@ -98,15 +80,14 @@ WindowCoveringAccessory.prototype.cleanupWindowCoveringServices = function clean
 
 WindowCoveringAccessory.prototype.configureServices = function configureServicesPatched() {
     this.__canonicalWindowCoveringServices = new Map();
-    this.__loggedPhantomSecondWindowCoveringChannel = false;
 
     // The original method configures one or two channels and now receives only
     // canonical subtype services from the patched getServiceForIndex().
     originalConfigureServices.call(this);
     this.cleanupWindowCoveringServices();
 
-    // One delayed sanity pass catches anything recreated during startup. Runtime
-    // phantom-channel creation is prevented by getServiceForIndex() above.
+    // One delayed sanity pass catches anything recreated during startup.
+    // Runtime status processing and service lookup share the configured count.
     setTimeout(() => {
         try {
             this.cleanupWindowCoveringServices();
