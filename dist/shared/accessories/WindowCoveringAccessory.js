@@ -24,11 +24,41 @@ class WindowCoveringAccessory extends BaseAccessory_1.default {
     requiredSchema() {
         return [SCHEMA_CODE[0].TARGET_POSITION_CONTROL]; //, SCHEMA_CODE[1].TARGET_POSITION_CONTROL];
     }
+    hasRealSecondWindowCoveringChannel() {
+        // Generic position/mach_operate/percent_state DPs also match the
+        // second descriptor. Only a genuinely channel-specific control or
+        // percentage DP is evidence of a separate curtain.
+        return !!(this.getSchema('control_2') || this.getSchema('percent_control_2'));
+    }
+    getWindowCoveringChannelCount() {
+        // Status notifications must not change the service topology. It is
+        // established by configureServices(), not by an incoming DP update.
+        return this.configuredWindowCoveringChannelCount ?? 0;
+    }
+    isConfiguredWindowCoveringChannel(i) {
+        return Number.isInteger(i) && i >= 0 && i < this.getWindowCoveringChannelCount();
+    }
+    isAvailableWindowCoveringChannel(i) {
+        return this.isConfiguredWindowCoveringChannel(i)
+            && (i === 0 || this.hasRealSecondWindowCoveringChannel());
+    }
+    assertConfiguredWindowCoveringChannel(i) {
+        if (!this.isConfiguredWindowCoveringChannel(i)) {
+            throw new RangeError(`WindowCovering channel ${i} is not configured`);
+        }
+    }
     configureServices() {
-        let amount = 1;
-        const schema = this.getSchema('control_2');
-        if (schema) {
-            amount = 2;
+        const amount = this.hasRealSecondWindowCoveringChannel() ? 2 : 1;
+        this.configuredWindowCoveringChannelCount = amount;
+        if (amount === 1) {
+            // A reconfiguration must also discard obsolete movement tracking.
+            this.clearExternalMovementTimer(1);
+            this.clearHomeKitMovementTimer(1);
+            this.clearExternalMovementTarget(1);
+            this.clearMovementStart(1);
+            if (this.targetPosition) {
+                delete this.targetPosition[1];
+            }
         }
         this.log.warn('Curtain amount:', amount);
         for (let i = 0; i < amount; i++) {
@@ -142,6 +172,7 @@ class WindowCoveringAccessory extends BaseAccessory_1.default {
         return lowerValue === 'open' || lowerValue === 'close' || lowerValue === 'zz' || lowerValue === 'fz';
     }
     getServiceForIndex(i) {
+        this.assertConfiguredWindowCoveringChannel(i);
         const subtype = SCHEMA_CODE[i].NAME;
         const defaultName = i === 0 ? (this.device?.name || 'Window Covering') : `${this.device?.name || 'Window Covering'} ${i + 1}`;
         const service = this.accessory.getServiceById(this.Service.WindowCovering, subtype) ||
@@ -218,6 +249,9 @@ class WindowCoveringAccessory extends BaseAccessory_1.default {
         this.startupMovementTimer = setTimeout(() => {
             this.startupMovementTimer = undefined;
             for (let i = 0; i < amount; i++) {
+                if (!this.isAvailableWindowCoveringChannel(i)) {
+                    continue;
+                }
                 const controlSchema = this.getSchema(...SCHEMA_CODE[i].TARGET_POSITION_CONTROL);
                 const controlStatus = controlSchema ? this.getStatus(controlSchema.code) : undefined;
                 if (controlSchema && this.isControlMoving(controlStatus?.value)) {
@@ -808,6 +842,9 @@ class WindowCoveringAccessory extends BaseAccessory_1.default {
         }
     }
     scheduleHomeKitMovementSettle(i, targetPosition, reason = 'homekit target') {
+        if (!this.isAvailableWindowCoveringChannel(i)) {
+            return;
+        }
         if (!this.homeKitMovementTimers) {
             this.homeKitMovementTimers = new Map();
         }
@@ -825,7 +862,13 @@ class WindowCoveringAccessory extends BaseAccessory_1.default {
         this.homeKitMovementTimers.set(i, timer);
     }
     async settleHomeKitMovement(i, targetPosition, reason = 'homekit target') {
+        if (!this.isAvailableWindowCoveringChannel(i)) {
+            return;
+        }
         await this.refreshDeviceFromCloud();
+        if (!this.isAvailableWindowCoveringChannel(i)) {
+            return;
+        }
         const target = this.toLimitedPosition(targetPosition ?? this.targetPosition?.[i] ?? this.getEstimatedHomeKitPosition(i));
         const currentSchema = this.getSchema(...SCHEMA_CODE[i].CURRENT_POSITION);
         const targetSchema = this.getSchema(...SCHEMA_CODE[i].TARGET_POSITION_PERCENT);
@@ -863,6 +906,9 @@ class WindowCoveringAccessory extends BaseAccessory_1.default {
         }
     }
     scheduleExternalMovementSettle(i, reason) {
+        if (!this.isAvailableWindowCoveringChannel(i)) {
+            return;
+        }
         if (!this.externalMovementTimers) {
             this.externalMovementTimers = new Map();
         }
@@ -912,7 +958,13 @@ class WindowCoveringAccessory extends BaseAccessory_1.default {
         }
     }
     async settleExternalMovement(i, reason) {
+        if (!this.isAvailableWindowCoveringChannel(i)) {
+            return;
+        }
         await this.refreshDeviceFromCloud();
+        if (!this.isAvailableWindowCoveringChannel(i)) {
+            return;
+        }
         const controlSchema = this.getSchema(...SCHEMA_CODE[i].TARGET_POSITION_CONTROL);
         const targetSchema = this.getSchema(...SCHEMA_CODE[i].TARGET_POSITION_PERCENT);
         const currentSchema = this.getSchema(...SCHEMA_CODE[i].CURRENT_POSITION);
@@ -978,7 +1030,13 @@ class WindowCoveringAccessory extends BaseAccessory_1.default {
     }
     async onDeviceStatusUpdate(status) {
         await super.onDeviceStatusUpdate(status);
-        for (let i = 0; i < SCHEMA_CODE.length; i++) {
+        for (let i = 0; i < this.getWindowCoveringChannelCount(); i++) {
+            // A status notification must never execute phantom channel logic.
+            // If a real second channel's schema temporarily disappears, do
+            // not interpret its generic fallback DPs as a second command.
+            if (!this.isAvailableWindowCoveringChannel(i)) {
+                continue;
+            }
             const currentSchema = this.getSchema(...SCHEMA_CODE[i].CURRENT_POSITION);
             const targetSchema = this.getSchema(...SCHEMA_CODE[i].TARGET_POSITION_PERCENT);
             const controlSchema = this.getSchema(...SCHEMA_CODE[i].TARGET_POSITION_CONTROL);
